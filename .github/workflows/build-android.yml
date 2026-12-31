@@ -1,3 +1,116 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'input/**/*.zip'
+      - 'input/*.zip'
+      - '.github/workflows/build-android.yml'
+  workflow_dispatch:
+    inputs:
+      project_zip_path:
+        description: 'Path to the Android project ZIP in this repository'
+        required: true
+        default: 'input/KOVA-Android-Studio-1.1.0-Purchase-UI.zip'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Android project ZIP
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Identify uploaded project ZIP
+        id: zip
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_SHA: ${{ github.sha }}
+          MANUAL_ZIP_PATH: ${{ inputs.project_zip_path }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            ZIP_PATH="$MANUAL_ZIP_PATH"
+          else
+            ZIP_PATH="$(git diff --name-only "$EVENT_BEFORE" "$EVENT_SHA" -- input | head -n 1 || true)"
+            if [[ "$ZIP_PATH" != *.zip ]]; then
+              ZIP_PATH="$(git log -1 --format= --name-only -- input | head -n 1 || true)"
+            fi
+          fi
+          if [[ -z "$ZIP_PATH" || "$ZIP_PATH" != *.zip || ! -f "$ZIP_PATH" ]]; then
+            echo "::error::No project ZIP found under input/."
+            exit 1
+          fi
+          echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+          echo "Selected project: $ZIP_PATH"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Safely extract and validate Android project
+        shell: bash
+        env:
+          ZIP_PATH: ${{ steps.zip.outputs.path }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/android-project"
+          python3 - <<'PY'
+          import os, pathlib, stat, zipfile
+          archive = os.environ['ZIP_PATH']
+          destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'android-project'
+          total = 0
+          with zipfile.ZipFile(archive) as zf:
+              for info in zf.infolist():
+                  path = pathlib.PurePosixPath(info.filename)
+                  if path.is_absolute() or '..' in path.parts:
+                      raise SystemExit(f'Unsafe ZIP entry path: {info.filename}')
+                  mode = info.external_attr >> 16
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f'Symlinks are not allowed: {info.filename}')
+                  total += info.file_size
+                  if total > 2 * 1024 * 1024 * 1024:
+                      raise SystemExit('ZIP expands beyond 2 GiB.')
+              zf.extractall(destination)
+          print(f'Extracted project to {destination}')
+          PY
+          SETTINGS="$(find "$RUNNER_TEMP/android-project" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          if [[ -z "$SETTINGS" ]]; then
+            echo "::error::settings.gradle or settings.gradle.kts was not found."
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          if [[ ! -f "$PROJECT_DIR/build.gradle" && ! -f "$PROJECT_DIR/build.gradle.kts" ]]; then
+            echo "::error::Root build.gradle(.kts) is missing beside settings.gradle(.kts)."
+            exit 1
           fi
           if [[ ! -f "$PROJECT_DIR/app/build.gradle" && ! -f "$PROJECT_DIR/app/build.gradle.kts" ]]; then
             echo "::error::Android app module build.gradle(.kts) is missing under app/."
