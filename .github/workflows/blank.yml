@@ -14,7 +14,7 @@ on:
       project_zip_path:
         description: 'Path to the Android project ZIP'
         required: true
-       default: 'input/KOVA-Android-2.0-Foundation.zip'
+        default: 'input/KOVA-Android-2.0-Foundation.zip'
 
 permissions:
   contents: write
