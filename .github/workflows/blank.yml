@@ -1,9 +1,10 @@
 
-name: Build Android APK
+name: Build KOVA ELMASRY Android APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - 'input/**/*.zip'
       - 'input/*.zip'
@@ -12,20 +13,21 @@ on:
   workflow_dispatch:
     inputs:
       project_zip_path:
-        description: 'Path to the Android project ZIP'
+        description: 'Path to the new KOVA Android project ZIP'
         required: true
-        default: 'input/KOVA-Android-2.0-Foundation.zip'
+        default: 'input/KOVA_ELMASRY_Android_Studio_Project.zip'
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: kova-android-apk-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build Android project ZIP
+    name: Build KOVA ELMASRY Android
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -35,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Identify uploaded project ZIP
+      - name: Identify Android project ZIP
         id: zip
         shell: bash
         env:
@@ -49,11 +51,17 @@ jobs:
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ZIP_PATH="$MANUAL_ZIP_PATH"
           else
-            ZIP_PATH="$(git diff --name-only "$EVENT_BEFORE" "$EVENT_SHA" -- input | grep -E '\.zip$' | head -n 1 || true)"
+            ZIP_PATH=""
+
+            if [[ "$EVENT_BEFORE" =~ ^0+$ ]]; then
+              ZIP_PATH="$(git ls-tree -r --name-only "$EVENT_SHA" -- input | grep -E '\.zip$' | head -n 1 || true)"
+            else
+              ZIP_PATH="$(git diff --name-only "$EVENT_BEFORE" "$EVENT_SHA" -- input | grep -E '\.zip$' | head -n 1 || true)"
+            fi
           fi
 
-          if [[ -z "$ZIP_PATH" || ! -f "$ZIP_PATH" ]]; then
-            echo "::error::No valid project ZIP found."
+          if [[ "$ZIP_PATH" != input/*.zip || ! -f "$ZIP_PATH" ]]; then
+            echo "::error::A valid Android project ZIP inside input/ was not found."
             exit 1
           fi
 
@@ -65,32 +73,32 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: ''
 
       - name: Accept Android SDK Licenses
         shell: bash
         run: |
           set -e
-          sdkmanager --licenses </dev/null
+          yes | sdkmanager --licenses >/dev/null || true
 
       - name: Install Android SDK packages
         shell: bash
         run: |
-          set -e
-          sdkmanager --install "platform-tools"
-          sdkmanager --install "platforms;android-35"
-          sdkmanager --install "build-tools;35.0.0"
+          set -euo pipefail
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
 
-      - name: Safely extract and validate Android project
+      - name: Safely extract Android project
         shell: bash
         env:
           ZIP_PATH: ${{ steps.zip.outputs.path }}
@@ -105,36 +113,38 @@ jobs:
           import stat
           import zipfile
 
-          archive = os.environ['ZIP_PATH']
-          destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'android-project'
+          archive = os.environ["ZIP_PATH"]
+          destination = pathlib.Path(os.environ["RUNNER_TEMP"]) / "android-project"
           total = 0
 
           with zipfile.ZipFile(archive) as zf:
               for info in zf.infolist():
                   path = pathlib.PurePosixPath(info.filename)
 
-                  if path.is_absolute() or '..' in path.parts:
-                      raise SystemExit(f'Unsafe ZIP path: {info.filename}')
+                  if path.is_absolute() or ".." in path.parts:
+                      raise SystemExit(f"Unsafe ZIP path: {info.filename}")
 
                   mode = info.external_attr >> 16
 
                   if stat.S_ISLNK(mode):
-                      raise SystemExit(f'Symlink not allowed: {info.filename}')
+                      raise SystemExit(f"Symlink not allowed: {info.filename}")
 
                   total += info.file_size
 
                   if total > 2 * 1024 * 1024 * 1024:
-                      raise SystemExit('ZIP expands beyond 2 GiB.')
+                      raise SystemExit("ZIP expands beyond 2 GiB.")
 
               zf.extractall(destination)
 
-          print(f'Extracted to {destination}')
+          print(f"Extracted to {destination}")
           PY
 
-          SETTINGS="$(find "$RUNNER_TEMP/android-project" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+          SETTINGS="$(find "$RUNNER_TEMP/android-project" -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit)"
 
           if [[ -z "$SETTINGS" ]]; then
-            echo "::error::settings.gradle or settings.gradle.kts not found."
+            echo "::error::Android settings.gradle(.kts) not found."
             exit 1
           fi
 
@@ -151,10 +161,9 @@ jobs:
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
           echo "Android project root: $PROJECT_DIR"
 
-      - name: Build debug APK
+      - name: Build KOVA Debug APK
         shell: bash
         run: |
           set -euo pipefail
@@ -167,7 +176,7 @@ jobs:
             gradle --no-daemon assembleDebug --stacktrace
           fi
 
-      - name: Collect APK files
+      - name: Verify APK package
         shell: bash
         run: |
           set -euo pipefail
@@ -181,7 +190,6 @@ jobs:
             safe_name="$(printf '%s' "$relative" | tr '/' '-')"
 
             cp "$APK" "$RUNNER_TEMP/apk-output/$safe_name"
-
             count=$((count + 1))
           done < <(
             find "$PROJECT_DIR" -type f \
@@ -189,16 +197,16 @@ jobs:
           )
 
           if [[ "$count" -eq 0 ]]; then
-            echo "::error::No debug APK found."
+            echo "::error::No debug APK was generated."
             exit 1
           fi
 
           ls -lh "$RUNNER_TEMP/apk-output"
 
-      - name: Upload APK artifact
+      - name: Upload KOVA APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KOVA-Android-APK
+          name: KOVA-ELMASRY-Android-APK
           path: ${{ runner.temp }}/apk-output/*.apk
           if-no-files-found: error
           retention-days: 14
